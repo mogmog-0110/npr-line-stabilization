@@ -38,7 +38,7 @@
   <label>速度 <select id="fps"><option>10</option><option selected>30</option><option>60</option></select></label>
   <button id="reset">視点リセット</button>
 </div>
-<div id="hud">ドラッグ: 回転（縦で見上げ/見下ろし） / ホイール: ズーム / ダブルクリック: リセット</div>
+<div id="hud">左ドラッグ: 回転（縦で見上げ/見下ろし） / ホイール: カーソル位置へズーム / Shift+ドラッグ or 右ドラッグ: パン / ダブルクリック: リセット</div>
 
 <script>
 "use strict";
@@ -57,7 +57,7 @@ function draw() {
   if (cv.width !== img.width) { cv.width = img.width; cv.height = img.height; }
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.drawImage(img, 0, 0);
-  cv.style.transform = `scale(${zoom})`;
+  applyTransform();
 }
 
 function loadModel() {
@@ -75,10 +75,26 @@ function loadModel() {
 }
 document.getElementById("model").onchange = loadModel;
 
-// ── ドラッグで回転 ──────────────────────────────
-let dragging = false, lastX = 0, lastY = 0, accY = 0;
+// ── 変換（カーソル基準ズーム + パン）────────────────
+let panX = 0, panY = 0;
+function applyTransform() {
+  cv.style.transformOrigin = "0 0";
+  cv.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+}
+function clampPan() {
+  // 拡大中はみ出し範囲内に収める（zoom=1 で 0,0 に戻る）
+  const maxX = 0, minX = cv.clientWidth * (1 - zoom);
+  const maxY = 0, minY = cv.clientHeight * (1 - zoom);
+  panX = Math.min(maxX, Math.max(minX, panX));
+  panY = Math.min(maxY, Math.max(minY, panY));
+}
+
+// ── ドラッグ: 左=回転 / Shift+左 or 右=パン ─────────
+let dragging = false, mode = "rotate", lastX = 0, lastY = 0, accY = 0;
+wrap.addEventListener("contextmenu", e => e.preventDefault());
 wrap.addEventListener("pointerdown", e => {
   dragging = true; lastX = e.clientX; lastY = e.clientY; accY = 0;
+  mode = (e.button === 2 || e.shiftKey) ? "pan" : "rotate";
   wrap.classList.add("dragging");
   wrap.setPointerCapture(e.pointerId);
 });
@@ -86,6 +102,9 @@ wrap.addEventListener("pointermove", e => {
   if (!dragging) { return; }
   const dx = e.clientX - lastX, dy = e.clientY - lastY;
   lastX = e.clientX; lastY = e.clientY;
+  if (mode === "pan") {
+    panX += dx; panY += dy; clampPan(); applyTransform(); return;
+  }
   yaw = (yaw + dx * 0.12 + YAWS) % YAWS;       // 横ドラッグ → ヨー
   accY += dy;                                   // 縦ドラッグ → ピッチ段切替
   if (accY > 60 && pitch > 0) { pitch--; accY = 0; }       // 下へ → 見上げる
@@ -96,14 +115,22 @@ const endDrag = () => { dragging = false; wrap.classList.remove("dragging"); };
 wrap.addEventListener("pointerup", endDrag);
 wrap.addEventListener("pointercancel", endDrag);
 
-// ── ズーム ─────────────────────────────────────
+// ── ズーム: ホイール（カーソル位置を基準に拡縮）─────
 wrap.addEventListener("wheel", e => {
   e.preventDefault();
-  zoom = Math.min(5, Math.max(1, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
-  draw();
+  const rect = wrap.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const cxp = (mx - panX) / zoom, cyp = (my - panY) / zoom; // カーソル下のコンテンツ座標
+  zoom = Math.min(6, Math.max(1, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+  panX = mx - cxp * zoom;                                    // その点がカーソル下に留まるよう平行移動
+  panY = my - cyp * zoom;
+  if (zoom === 1) { panX = 0; panY = 0; }
+  clampPan(); applyTransform(); draw();
 }, { passive: false });
-wrap.addEventListener("dblclick", () => { zoom = 1; draw(); });
-document.getElementById("reset").onclick = () => { yaw = 0; pitch = 1; zoom = 1; draw(); };
+wrap.addEventListener("dblclick", () => { zoom = 1; panX = 0; panY = 0; applyTransform(); draw(); });
+document.getElementById("reset").onclick = () => {
+  yaw = 0; pitch = 1; zoom = 1; panX = 0; panY = 0; applyTransform(); draw();
+};
 
 // ── 自動回転 ───────────────────────────────────
 let timer = null;

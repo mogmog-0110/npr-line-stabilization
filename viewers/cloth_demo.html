@@ -28,7 +28,7 @@
   <button id="play">再生 / 停止</button>
   <label>速度 <select id="fps"><option>10</option><option selected>30</option><option>60</option></select> fps</label>
 </div>
-<div id="hud">ホイール: ズーム / ダブルクリック: リセット。B の線の明滅と C の安定を見比べてください。</div>
+<div id="hud">ホイール: カーソル位置へズーム / ドラッグ: パン / ダブルクリック: リセット。B の線の明滅と C の安定を見比べてください。</div>
 <script>
 "use strict";
 const FRAMES = 72, ROOT = "../../evidence/cloth_demo";
@@ -51,7 +51,6 @@ Promise.all(Array.from({length: FRAMES}, (_, f) => new Promise(res => {
 function tick() {
   const img = imgs[frame];
   if (img) { ctx.clearRect(0, 0, cv.width, cv.height); ctx.drawImage(img, 0, 0); }
-  cv.style.transform = `scale(${zoom})`;
   frame = (frame + 1) % FRAMES; // シームレスループ
 }
 function restart() {
@@ -60,11 +59,42 @@ function restart() {
 }
 document.getElementById("play").onclick = () => { playing = !playing; restart(); };
 document.getElementById("fps").onchange = restart;
+
+// ── カーソル基準ズーム + 左ドラッグでパン ──────────
+let panX = 0, panY = 0;
+function applyTransform() {
+  cv.style.transformOrigin = "0 0";
+  cv.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+}
+function clampPan() {
+  panX = Math.min(0, Math.max(cv.clientWidth * (1 - zoom), panX));
+  panY = Math.min(0, Math.max(cv.clientHeight * (1 - zoom), panY));
+}
 wrap.addEventListener("wheel", e => {
   e.preventDefault();
-  zoom = Math.min(5, Math.max(1, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+  const rect = wrap.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const cxp = (mx - panX) / zoom, cyp = (my - panY) / zoom;
+  zoom = Math.min(6, Math.max(1, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+  panX = mx - cxp * zoom;
+  panY = my - cyp * zoom;
+  if (zoom === 1) { panX = 0; panY = 0; }
+  clampPan(); applyTransform();
 }, { passive: false });
-wrap.addEventListener("dblclick", () => { zoom = 1; });
+let dragging = false, lastX = 0, lastY = 0;
+wrap.addEventListener("pointerdown", e => {
+  dragging = true; lastX = e.clientX; lastY = e.clientY;
+  wrap.setPointerCapture(e.pointerId);
+});
+wrap.addEventListener("pointermove", e => {
+  if (!dragging) { return; }
+  panX += e.clientX - lastX; panY += e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  clampPan(); applyTransform();
+});
+wrap.addEventListener("pointerup", () => { dragging = false; });
+wrap.addEventListener("pointercancel", () => { dragging = false; });
+wrap.addEventListener("dblclick", () => { zoom = 1; panX = 0; panY = 0; applyTransform(); });
 </script>
 </body>
 </html>
