@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>トゥーン輪郭線 3 手法比較ビューア（インタラクティブ）</title>
+<!--
+  evidence/toon_compare/<model>/p{0..2}_{yaw:04}.png（[tooncmp] テストで生成、3 パネル横並び）を
+  ターンテーブル操作で閲覧する。ニコニ立体ビューア風の操作感:
+    - ドラッグ横: ヨー回転（36 方向） / ドラッグ縦: ピッチ（下から・目線・見下ろし 3 段）
+    - ホイール: ズーム / ダブルクリック: ズームリセット
+    - 自動回転 ON で従来のループ再生
+  リポジトリルートから配信:
+      python -m http.server 8765 --bind 127.0.0.1
+      → http://127.0.0.1:8765/tools/toon_compare/
+-->
+<style>
+  body { font-family: sans-serif; background: #222; color: #eee; text-align: center; padding: 12px; margin: 0; }
+  h1 { font-size: 16px; margin: 6px 0; }
+  #wrap { overflow: hidden; border: 1px solid #555; background: #000; display: inline-block;
+          max-width: 96vw; cursor: grab; touch-action: none; }
+  #wrap.dragging { cursor: grabbing; }
+  canvas { display: block; image-rendering: pixelated; transform-origin: center center; }
+  .legend { display: flex; justify-content: center; gap: 110px; color: #bbb; margin-top: 4px; font-size: 13px; }
+  .controls { margin-top: 8px; }
+  button, select { font-size: 13px; padding: 3px 10px; margin: 0 4px; }
+  #hud { color: #888; font-size: 12px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<h1>トゥーン輪郭線: A 背面法+内側線(無安定化) / B 背面法のみ / C 背面法+内側線(安定化=提案)</h1>
+<div id="wrap"><canvas id="cv" width="968" height="320"></canvas></div>
+<div class="legend"><span>A: 無安定化</span><span>B: 背面法のみ</span><span>C: 提案</span></div>
+<div class="controls">
+  <label>モデル <select id="model">
+    <option selected>alicia</option><option>character</option><option>car</option><option>tree</option><option>cat</option><option>tree-stress</option>
+  </select></label>
+  <label><input type="checkbox" id="auto"> 自動回転</label>
+  <label>速度 <select id="fps"><option>10</option><option selected>30</option><option>60</option></select></label>
+  <button id="reset">視点リセット</button>
+</div>
+<div id="hud">ドラッグ: 回転（縦で見上げ/見下ろし） / ホイール: ズーム / ダブルクリック: リセット</div>
+
+<script>
+"use strict";
+const YAWS = 36, PITCHES = 3, ROOT = "../../evidence/toon_compare";
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const wrap = document.getElementById("wrap");
+
+let imgs = [];            // imgs[pitch][yaw]
+let yaw = 0, pitch = 1;   // 現在視点（pitch 1 = 目線）
+let zoom = 1;
+let loading = false;
+
+function draw() {
+  const img = imgs[pitch] && imgs[pitch][Math.round(yaw + YAWS * 10) % YAWS];
+  if (!img) { return; }
+  if (cv.width !== img.width) { cv.width = img.width; cv.height = img.height; }
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(img, 0, 0);
+  cv.style.transform = `scale(${zoom})`;
+}
+
+function loadModel() {
+  const model = document.getElementById("model").value;
+  const bust = Date.now();
+  loading = true;
+  Promise.all(Array.from({length: PITCHES}, (_, p) =>
+    Promise.all(Array.from({length: YAWS}, (_, f) => new Promise(res => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = () => res(null);
+      img.src = `${ROOT}/${model}/p${p}_${String(f).padStart(4, "0")}.png?v=${bust}`;
+    })))
+  )).then(list => { imgs = list; loading = false; draw(); });
+}
+document.getElementById("model").onchange = loadModel;
+
+// ── ドラッグで回転 ──────────────────────────────
+let dragging = false, lastX = 0, lastY = 0, accY = 0;
+wrap.addEventListener("pointerdown", e => {
+  dragging = true; lastX = e.clientX; lastY = e.clientY; accY = 0;
+  wrap.classList.add("dragging");
+  wrap.setPointerCapture(e.pointerId);
+});
+wrap.addEventListener("pointermove", e => {
+  if (!dragging) { return; }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  yaw = (yaw + dx * 0.12 + YAWS) % YAWS;       // 横ドラッグ → ヨー
+  accY += dy;                                   // 縦ドラッグ → ピッチ段切替
+  if (accY > 60 && pitch > 0) { pitch--; accY = 0; }       // 下へ → 見上げる
+  if (accY < -60 && pitch < PITCHES - 1) { pitch++; accY = 0; } // 上へ → 見下ろす
+  draw();
+});
+const endDrag = () => { dragging = false; wrap.classList.remove("dragging"); };
+wrap.addEventListener("pointerup", endDrag);
+wrap.addEventListener("pointercancel", endDrag);
+
+// ── ズーム ─────────────────────────────────────
+wrap.addEventListener("wheel", e => {
+  e.preventDefault();
+  zoom = Math.min(5, Math.max(1, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+  draw();
+}, { passive: false });
+wrap.addEventListener("dblclick", () => { zoom = 1; draw(); });
+document.getElementById("reset").onclick = () => { yaw = 0; pitch = 1; zoom = 1; draw(); };
+
+// ── 自動回転 ───────────────────────────────────
+let timer = null;
+function restartAuto() {
+  if (timer) { clearInterval(timer); timer = null; }
+  if (document.getElementById("auto").checked) {
+    timer = setInterval(() => {
+      if (!dragging && !loading) { yaw = (yaw + 1) % YAWS; draw(); }
+    }, 1000 / Number(document.getElementById("fps").value));
+  }
+}
+document.getElementById("auto").onchange = restartAuto;
+document.getElementById("fps").onchange = restartAuto;
+
+loadModel();
+</script>
+</body>
+</html>

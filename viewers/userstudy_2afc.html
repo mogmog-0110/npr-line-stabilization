@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>2AFC — NPR 輪郭線 時間的一貫性 ユーザスタディ</title>
+<!--
+   2AFC 提示アプリ。
+  依存なし単一 HTML。リポジトリルートから配信して使う:
+      python -m http.server 8765 --bind 127.0.0.1
+      → http://127.0.0.1:8765/tools/userstudy_2afc/
+  刺激: evidence/stimuli/<scene>/<cond>/frame_NNNN.png（[stimuli] テストで生成）。
+  終了時に応答 JSON をダウンロードする。
+-->
+<style>
+  body { font-family: sans-serif; background: #222; color: #eee; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; }
+  #stage { display: flex; gap: 24px; justify-content: center; margin: 16px 0; }
+  canvas { background: #000; border: 1px solid #555; width: 320px; height: 320px; image-rendering: pixelated; }
+  .qa { text-align: center; margin: 12px 0; }
+  .qa span { display: inline-block; min-width: 22em; }
+  button { font-size: 15px; margin: 0 6px; padding: 6px 18px; cursor: pointer; }
+  button.sel { background: #2a6; color: #fff; }
+  #next { display: block; margin: 16px auto; padding: 8px 32px; }
+  #progress { text-align: center; color: #999; }
+  #done { text-align: center; display: none; }
+  .label { text-align: center; color: #888; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>輪郭線アニメーションの比較実験（2AFC）</h1>
+<p>左右のアニメーションを見比べて、各質問に「左 / 右」で答えてください。両方答えると「次へ」が押せます。</p>
+
+<div id="progress"></div>
+<div id="stage">
+  <div><canvas id="cvL" width="160" height="160"></canvas><div class="label">左</div></div>
+  <div><canvas id="cvR" width="160" height="160"></canvas><div class="label">右</div></div>
+</div>
+
+<div class="qa"><span>Q1: チラつき（線の明滅・揺れ）が<strong>少ない</strong>のは？</span>
+  <button data-q="q1" data-a="L">左</button><button data-q="q1" data-a="R">右</button></div>
+<div class="qa"><span>Q2: アニメ/トゥーンの輪郭線として<strong>好ましい</strong>のは？</span>
+  <button data-q="q2" data-a="L">左</button><button data-q="q2" data-a="R">右</button></div>
+
+<button id="next" disabled>次へ</button>
+
+<div id="done">
+  <h2>終了です。ご協力ありがとうございました。</h2>
+  <button id="dl">結果 JSON をダウンロード</button>
+</div>
+
+<script>
+"use strict";
+// ───────────────────────── 設定 ─────────────────────────
+const ROOT = "../../evidence/stimuli";   // リポジトリルート配信時の相対パス
+const FRAMES = 36, FPS = 30;
+const SCENES = ["translate", "rotate", "cross"];
+const PAIRS = [["B0","P"], ["P","P-gate"], ["P","EMA"], ["B0","EMA"]];
+const REPS = 2;
+
+// ───────────────────────── 試行リスト生成 ─────────────────────────
+function shuffled(a) {
+  const r = a.slice();
+  for (let i = r.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [r[i], r[j]] = [r[j], r[i]];
+  }
+  return r;
+}
+const trials = shuffled(SCENES.flatMap(scene =>
+  PAIRS.flatMap(pair =>
+    Array.from({length: REPS}, () => {
+      const flip = Math.random() < 0.5;
+      return { scene, left: flip ? pair[1] : pair[0], right: flip ? pair[0] : pair[1] };
+    }))));
+
+// ───────────────────────── フレーム読み込み・再生 ─────────────────────────
+function loadSeq(scene, cond) {
+  return Promise.all(Array.from({length: FRAMES}, (_, f) => new Promise(res => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => res(null);
+    img.src = `${ROOT}/${scene}/${cond}/frame_${String(f).padStart(4, "0")}.png`;
+  })));
+}
+let animL = [], animR = [], frame = 0, timer = null;
+function startAnim() {
+  if (timer) clearInterval(timer);
+  frame = 0;
+  const ctxL = document.getElementById("cvL").getContext("2d");
+  const ctxR = document.getElementById("cvR").getContext("2d");
+  timer = setInterval(() => {
+    if (animL[frame]) ctxL.drawImage(animL[frame], 0, 0);
+    if (animR[frame]) ctxR.drawImage(animR[frame], 0, 0);
+    frame = (frame + 1) % FRAMES;
+  }, 1000 / FPS);
+}
+
+// ───────────────────────── 試行フロー ─────────────────────────
+const results = { startedAt: new Date().toISOString(), frames: FRAMES, fps: FPS, trials: [] };
+let idx = 0, answers = {}, trialShownAt = 0;
+
+async function showTrial() {
+  if (idx >= trials.length) return finish();
+  answers = {};
+  document.querySelectorAll(".qa button").forEach(b => b.classList.remove("sel"));
+  document.getElementById("next").disabled = true;
+  const t = trials[idx];
+  document.getElementById("progress").textContent = `試行 ${idx + 1} / ${trials.length}`;
+  [animL, animR] = await Promise.all([loadSeq(t.scene, t.left), loadSeq(t.scene, t.right)]);
+  trialShownAt = performance.now();
+  startAnim();
+}
+
+document.querySelectorAll(".qa button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const q = btn.dataset.q;
+    answers[q] = btn.dataset.a;
+    document.querySelectorAll(`.qa button[data-q="${q}"]`).forEach(b => b.classList.remove("sel"));
+    btn.classList.add("sel");
+    document.getElementById("next").disabled = !(answers.q1 && answers.q2);
+  });
+});
+
+document.getElementById("next").addEventListener("click", () => {
+  const t = trials[idx];
+  results.trials.push({
+    index: idx, scene: t.scene, left: t.left, right: t.right,
+    q1_lessFlicker: answers.q1 === "L" ? t.left : t.right,
+    q2_preferred: answers.q2 === "L" ? t.left : t.right,
+    responseMs: Math.round(performance.now() - trialShownAt),
+  });
+  idx++;
+  showTrial();
+});
+
+function finish() {
+  if (timer) clearInterval(timer);
+  document.getElementById("stage").style.display = "none";
+  document.querySelectorAll(".qa").forEach(e => e.style.display = "none");
+  document.getElementById("next").style.display = "none";
+  document.getElementById("progress").textContent = "";
+  document.getElementById("done").style.display = "block";
+  results.finishedAt = new Date().toISOString();
+}
+
+document.getElementById("dl").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(results, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `2afc_results_${Date.now()}.json`;
+  a.click();
+});
+
+showTrial();
+</script>
+</body>
+</html>

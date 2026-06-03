@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>動く布のシワ線 — 背面法では出ない / 生はチラつく / 提案で安定</title>
+<!--
+  evidence/cloth_demo/frame_NNNN.png（[clothdemo] テストで生成、シームレスループ 72f）を
+  ループ再生する。「現場で起きている現象」のデモ:
+    A: 背面法のみ — 開いたメッシュ(布)では外形線すら出ない。シワ線は原理的にゼロ
+    B: + screen-space シワ線(生) — 唯一シワを線にできるが、チラつく ← 解くべき問題
+    C: + dropout-fill 安定化(提案) — 同じ線が安定
+  配信: python -m http.server 8765 --bind 127.0.0.1 → /tools/cloth_demo/
+-->
+<style>
+  body { font-family: sans-serif; background: #222; color: #eee; text-align: center; padding: 12px; }
+  #wrap { overflow: hidden; border: 1px solid #555; background: #000; display: inline-block; max-width: 96vw; }
+  canvas { display: block; image-rendering: pixelated; transform-origin: center center; }
+  .legend { display: flex; justify-content: center; gap: 90px; color: #bbb; margin-top: 4px; font-size: 13px; }
+  button, select { font-size: 13px; padding: 3px 10px; margin: 0 4px; }
+  #hud { color: #888; font-size: 12px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<h1 style="font-size:16px">動く布のシワ線（変形が生む動的な線 = MToon 構成では描けない領域）</h1>
+<div id="wrap"><canvas id="cv" width="968" height="320"></canvas></div>
+<div class="legend"><span>A: 背面法のみ（線ゼロ）</span><span>B: +シワ線 生（チラつく）</span><span>C: +シワ線 安定化（提案）</span></div>
+<div>
+  <button id="play">再生 / 停止</button>
+  <label>速度 <select id="fps"><option>10</option><option selected>30</option><option>60</option></select> fps</label>
+</div>
+<div id="hud">ホイール: ズーム / ダブルクリック: リセット。B の線の明滅と C の安定を見比べてください。</div>
+<script>
+"use strict";
+const FRAMES = 72, ROOT = "../../evidence/cloth_demo";
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const wrap = document.getElementById("wrap");
+let imgs = [], frame = 0, playing = true, timer = null, zoom = 1;
+
+const bust = Date.now();
+Promise.all(Array.from({length: FRAMES}, (_, f) => new Promise(res => {
+  const img = new Image();
+  img.onload = () => res(img);
+  img.onerror = () => res(null);
+  img.src = `${ROOT}/frame_${String(f).padStart(4, "0")}.png?v=${bust}`;
+}))).then(list => {
+  imgs = list;
+  if (imgs[0]) { cv.width = imgs[0].width; cv.height = imgs[0].height; }
+  restart();
+});
+
+function tick() {
+  const img = imgs[frame];
+  if (img) { ctx.clearRect(0, 0, cv.width, cv.height); ctx.drawImage(img, 0, 0); }
+  cv.style.transform = `scale(${zoom})`;
+  frame = (frame + 1) % FRAMES; // シームレスループ
+}
+function restart() {
+  if (timer) clearInterval(timer);
+  if (playing) timer = setInterval(tick, 1000 / Number(document.getElementById("fps").value));
+}
+document.getElementById("play").onclick = () => { playing = !playing; restart(); };
+document.getElementById("fps").onchange = restart;
+wrap.addEventListener("wheel", e => {
+  e.preventDefault();
+  zoom = Math.min(5, Math.max(1, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+}, { passive: false });
+wrap.addEventListener("dblclick", () => { zoom = 1; });
+</script>
+</body>
+</html>
